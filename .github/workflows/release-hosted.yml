@@ -11,6 +11,11 @@ on:
         description: Version name, without a leading v (2.0.0)
         required: true
         type: string
+      build_number:
+        description: Android versionCode to stamp (blank = build minute)
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -106,9 +111,12 @@ jobs:
       - name: Build the arm64 APK
         env:
           VERSION_NAME: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          tooling/build-apk.sh --no-companion --keep-daemon --build-name "$VERSION_NAME"
+          extra=()
+          if [ -n "$BUILD_NUMBER" ]; then extra+=(--build-number "$BUILD_NUMBER"); fi
+          tooling/build-apk.sh --no-companion --keep-daemon --build-name "$VERSION_NAME" "${extra[@]}"
       - name: Generate release assets
         env:
           VERSION_NAME: ${{ inputs.version }}
