@@ -1,0 +1,98 @@
+# Hosted-runner build of the release assets: arm64 APK plus the SHA256SUMS and
+# update.json the app reads. No signing secrets or licensed companion pack are
+# available on a public runner, so app/android/app/build.gradle.kts falls back
+# to the debug key and the APK is built with --no-companion.
+name: Release build (hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version name, without a leading v (2.0.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-hosted-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  NODE_VERSION: 24.22.3
+  FLUTTER_VERSION: 3.47.7
+  GRADLE_VERSION: 9.3.1
+  GRADLE_OPTS: -Xmx2560m -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dorg.gradle.daemon=false -Dorg.gradle.vfs.watch=false -Dorg.gradle.workers.max=2
+
+jobs:
+  apk:
+    name: Build the arm64 APK and release manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      DSH_MAVEN_MIRRORS: '0' # the Aliyun mirrors are slow from a US runner
+      UPDATE_DEB_LOCK: '1' # Ubuntu mirrors rotate superseded .deb versions; re-resolve the noble lock from the live archive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+      - name: Restore the runtime download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: runtime/.cache
+          key: runtime-downloads-v1-${{ hashFiles('runtime/build-runtime.sh', 'runtime/locks/**') }}
+          restore-keys: runtime-downloads-v1-
+      - name: Build the arm64 runtime
+        run: bash runtime/build-runtime.sh arm64-v8a
+      - name: Flutter plugins and local.properties
+        working-directory: app
+        run: |
+          flutter pub get --enforce-lockfile
+          printf 'sdk.dir=%s\nflutter.sdk=%s\n' "$ANDROID_HOME" "$FLUTTER_ROOT" > android/local.properties
+      - name: Install the NDK the tawcroot library builds with
+        run: |
+          set -euo pipefail
+          ndk=28.2.13676358
+          dest="$ANDROID_HOME/ndk/$ndk"
+          if [ ! -f "$dest/source.properties" ]; then
+            mkdir -p "$ANDROID_HOME/ndk" "$RUNNER_TEMP/ndk"
+            curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ndk/ndk.zip" https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+            unzip -q "$RUNNER_TEMP/ndk/ndk.zip" -d "$RUNNER_TEMP/ndk"
+            rm -rf "$dest"
+            mv "$RUNNER_TEMP/ndk/android-ndk-r28c" "$dest"
+            rm -f "$RUNNER_TEMP/ndk/ndk.zip"
+          fi
+          grep -q "Pkg.Revision = $ndk" "$dest/source.properties"
+      - name: Build the arm64 APK
+        env:
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          tooling/build-apk.sh --no-companion --keep-daemon --build-name "$VERSION_NAME"
+      - name: Generate release assets
+        env:
+          VERSION_NAME: ${{ inputs.version }}
+        run: python3 tooling/release_assets.py --version "$VERSION_NAME" --delta-from 0 "arm64=app/build/app/outputs/flutter-apk/app-arm64-release.apk"
+      - name: Keep the release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-${{ inputs.version }}
+          path: dist/
+          retention-days: 14
